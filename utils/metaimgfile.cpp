@@ -23,6 +23,8 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #include <memaccess.h>
 #include <loguru.hpp>
 
+#include <algorithm>
+#include <cstring>
 #include <fstream>
 #include <limits>
 

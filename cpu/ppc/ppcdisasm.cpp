@@ -41,13 +41,19 @@ uint64_t get_reg(std::string reg_name); /* get content of the register reg_name 
 template <typename... Args>
 std::string my_sprintf(const char* format, Args... args) {
     char buf_small[32];
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-security"
     int length = std::snprintf(buf_small, sizeof(buf_small), format, args...);
+#pragma GCC diagnostic pop
     if (length <= 0)
         return {}; /* empty string in C++11 */
     if (length < sizeof(buf_small))
         return buf_small;
     char* buf = new char[length + 1];
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-security"
     std::snprintf(buf, length + 1, format, args...);
+#pragma GCC diagnostic pop
     std::string str(buf);
     delete[] buf;
     return str;
