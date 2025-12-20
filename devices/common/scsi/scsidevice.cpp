@@ -219,6 +219,8 @@ int ScsiDevice::send_data(uint8_t* dst_ptr, const int count)
     }
 
     int actual_count = std::min(this->data_size, count);
+    LOG_F(INFO, "%s: send_data requested=%d, data_size=%d, actual=%d, data_ptr=%p",
+          this->name.c_str(), count, this->data_size, actual_count, this->data_ptr);
 
     std::memcpy(dst_ptr, this->data_ptr, actual_count);
     this->data_ptr  += actual_count;

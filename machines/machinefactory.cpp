@@ -95,6 +95,7 @@ static const map<string, string> PropHelp = {
     {"vci_D",           "insert a VCI device 0x0D"},
     {"vci_E",           "insert a VCI device 0x0E"},
     {"serial_backend",  "specifies the backend for the serial port"},
+    {"tap_dev",         "specifies TAP device name for ethernet (e.g., tap0)"},
     {"emmo",            "enables/disables factory HW tests during startup"},
     {"cpu",             "specifies CPU"},
     {"adb_devices",     "specifies which ADB device(s) to attach"},

@@ -22,6 +22,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #include <cpu/ppc/ppcemu.h>
 #include <devices/deviceregistry.h>
 #include <devices/common/scsi/sc53c94.h>
+#include <devices/ethernet/ethernetbackend.h>
 #include <devices/ethernet/mace.h>
 #include <devices/floppy/swim3.h>
 #include <devices/ioctrl/macio.h>
@@ -29,6 +30,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #include <endianswap.h>
 #include <loguru.hpp>
 #include <machines/machinebase.h>
+#include <machines/machineproperties.h>
 
 #include <cinttypes>
 #include <memory>
@@ -126,6 +128,30 @@ GrandCentral::GrandCentral() : PCIDevice("mac-io_grandcentral"), InterruptCtrl()
     this->enet_tx_dma->connect(this->mace);
     this->enet_rx_dma->connect(this->mace);
     this->mace->connect(this->enet_rx_dma.get());
+
+    // Set up ethernet backend from config
+    std::string tap_dev = GET_STR_PROP("tap_dev");
+    if (!tap_dev.empty()) {
+        auto backend = create_ethernet_backend();
+        if (backend->open(tap_dev) == 0) {
+            this->mace->set_backend(std::move(backend));
+        } else {
+            LOG_F(ERROR, "%s: failed to open TAP device '%s'", this->name.c_str(), tap_dev.c_str());
+        }
+    }
+    this->mace->set_rx_dma(this->enet_rx_dma.get());
+    this->mace->set_int_ctrl(this, this->register_dev_int(IntSrc::ETHERNET));
+
+    // TX DMA callbacks
+    this->enet_tx_dma->set_callbacks(
+        std::bind(&MaceController::dma_tx_start, this->mace),
+        std::bind(&MaceController::dma_tx_stop, this->mace)
+    );
+    this->enet_tx_dma->set_data_callbacks(
+        nullptr, // dma_in
+        std::bind(&MaceController::dma_tx_complete, this->mace), // dma_out
+        nullptr  // flush
+    );
 
     // connect floppy disk HW
     this->swim3 = dynamic_cast<Swim3::Swim3Ctrl*>(gMachineObj->get_comp_by_name("Swim3"));

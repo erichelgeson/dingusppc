@@ -26,9 +26,13 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 #include <devices/common/dmacore.h>
 #include <devices/common/hwcomponent.h>
+#include <devices/ethernet/ethernetbackend.h>
 
 #include <cinttypes>
 #include <memory>
+
+class DMAChannel;
+class InterruptCtrl;
 
 /** Known MACE chip IDs. */
 constexpr auto MACE_ID_REV_B0 = 0x0940;    // Darwin-0.3 source
@@ -79,16 +83,18 @@ namespace MaceEnet {
         IAC_ADDRCHG = 1 << 7
     };
 
+    /** Interrupt status/mask register bits. */
+    enum {
+        INT_RCVINT  = 1 << 0,  // Receive interrupt
+        INT_XMTINT  = 1 << 1,  // Transmit interrupt
+    };
+
 } // namespace MaceEnet
 
 class MaceController : public DmaDevice, public HWComponent {
 public:
-    MaceController(uint16_t id) {
-        this->chip_id = id;
-        this->set_name("MACE");
-        this->supports_types(HWCompType::MMIO_DEV | HWCompType::ETHER_MAC);
-    }
-    ~MaceController() = default;
+    MaceController(uint16_t id);
+    ~MaceController();
 
     static std::unique_ptr<HWComponent> create() {
         return std::unique_ptr<MaceController>(new MaceController(MACE_ID_REV_A2));
@@ -98,7 +104,25 @@ public:
     uint8_t read(uint8_t reg_offset);
     void    write(uint8_t reg_offset, uint8_t value);
 
+    // DmaDevice interface
+    int xfer_from(uint8_t *buf, int len) override;
+
+    // Backend and DMA setup
+    void set_backend(std::unique_ptr<EthernetBackEnd> be);
+    void set_rx_dma(DMAChannel* dma);
+    void set_int_ctrl(InterruptCtrl* ctrl, uint64_t irq);
+
+    // TX DMA callbacks
+    void dma_tx_start();
+    void dma_tx_stop();
+    void dma_tx_complete();
+
 private:
+    void start_rx_polling();
+    void stop_rx_polling();
+    void poll_rx_packets();
+    void raise_interrupt(uint8_t status);
+
     uint16_t    chip_id; // per-instance MACE Chip ID
     uint8_t     addr_cfg  = 0;
     uint8_t     addr_ptr  = 0;
@@ -111,6 +135,22 @@ private:
     // interrupt stuff
     uint8_t     int_stat  = 0;
     uint8_t     int_mask  = 0;
+    InterruptCtrl* int_ctrl = nullptr;
+    uint64_t    irq_id = 0;
+
+    // TAP backend
+    std::unique_ptr<EthernetBackEnd> backend;
+
+    // DMA channels
+    DMAChannel* rx_dma = nullptr;
+
+    // RX polling
+    uint32_t    poll_timer_id = 0;
+
+    // Packet buffers
+    uint8_t     tx_buffer[ETHER_MTU];
+    int         tx_pos = 0;
+    uint8_t     rx_buffer[ETHER_MTU];
 };
 
 #endif // MACE_H

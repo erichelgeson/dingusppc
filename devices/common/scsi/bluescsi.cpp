@@ -126,12 +126,21 @@ bool BlueScsi::prepare_data()
 {
     switch (this->cur_phase) {
     case ScsiPhase::DATA_IN:
+        this->data_ptr  = this->data_buf;
         this->data_size = this->bytes_out;
         break;
     case ScsiPhase::DATA_OUT:
+        this->data_ptr  = this->data_buf;
         this->data_size = 0;
         break;
     case ScsiPhase::STATUS:
+        this->data_buf[0] = this->status;
+        this->data_ptr  = this->data_buf;
+        this->data_size = 1;
+        break;
+    case ScsiPhase::MESSAGE_IN:
+        this->data_ptr  = this->msg_buf;
+        this->data_size = 1;
         break;
     default:
         LOG_F(WARNING, "%s: unexpected phase in prepare_data", this->name.c_str());
@@ -230,7 +239,10 @@ void BlueScsi::handle_toolbox_count_files()
 
 void BlueScsi::handle_toolbox_list_files()
 {
-    LOG_F(INFO, "%s: BLUESCSI_TOOLBOX_LIST_FILES", this->name.c_str());
+    LOG_F(INFO, "%s: BLUESCSI_TOOLBOX_LIST_FILES CDB: %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X",
+          this->name.c_str(),
+          this->cmd_buf[0], this->cmd_buf[1], this->cmd_buf[2], this->cmd_buf[3], this->cmd_buf[4],
+          this->cmd_buf[5], this->cmd_buf[6], this->cmd_buf[7], this->cmd_buf[8], this->cmd_buf[9]);
     if (!this->ensure_toolbox_file_cache()) {
         LOG_F(WARNING, "%s: unable to build toolbox cache for LIST_FILES", this->name.c_str());
         this->bytes_out = 0;
@@ -259,6 +271,11 @@ void BlueScsi::handle_toolbox_list_files()
         entry_buf[37] = (size >> 16) & 0xff;
         entry_buf[38] = (size >> 8) & 0xff;
         entry_buf[39] = size & 0xff;
+
+        LOG_F(INFO, "%s: entry[%zu]: %s %s, size=%llu",
+              this->name.c_str(), i,
+              metadata.is_directory ? "DIR" : "FILE",
+              metadata.name.c_str(), size);
     }
 
     this->bytes_out = static_cast<int>(total_bytes);
@@ -416,23 +433,9 @@ bool BlueScsi::refresh_toolbox_file_cache()
                   return lhs.name < rhs.name;
               });
 
-    std::string share_name = root_path.filename().string();
-    if (share_name.empty()) {
-        share_name = root_path.string();
-    }
-    if (share_name.empty()) {
-        share_name = "shared";
-    }
-
-    ToolboxFileMetadata directory_entry;
-    directory_entry.name = share_name;
-    directory_entry.full_path = this->dir_path;
-    directory_entry.size = 0;
-    directory_entry.is_directory = true;
-
+    // Don't include directory entry - just return files for now
     std::vector<ToolboxFileMetadata> cache_entries;
-    cache_entries.reserve(std::min<std::size_t>(entries.size() + 1, kToolboxMaxEntries));
-    cache_entries.emplace_back(std::move(directory_entry));
+    cache_entries.reserve(std::min<std::size_t>(entries.size(), kToolboxMaxEntries));
     for (auto &entry : entries) {
         if (cache_entries.size() >= kToolboxMaxEntries) {
             break;
@@ -475,24 +478,41 @@ void BlueScsi::mode_sense_6()
 {
     uint8_t page_code = this->cmd_buf[2] & 0x3F;
     uint8_t alloc_len = this->cmd_buf[4];
+    bool dbd = (this->cmd_buf[1] & 0x08) != 0;  // Disable Block Descriptors
 
-    std::memset(&this->data_buf[1], 0, alloc_len);
+    std::memset(this->data_buf, 0, alloc_len);
 
-    this->data_buf[0] =     3; // initial data size
-    this->data_buf[1] =     0; // medium type
-    this->data_buf[2] =  0x80; // write protected
+    // MODE SENSE(6) header format:
+    // Byte 0: Mode Data Length (excluding this byte)
+    // Byte 1: Medium Type
+    // Byte 2: Device-Specific Parameter (WP bit, etc.)
+    // Byte 3: Block Descriptor Length
+    // Bytes 4-11: Block Descriptor (if present, 8 bytes)
+    // Byte 4 or 12: Mode Page Data (depending on DBD)
+
+    int block_desc_len = dbd ? 0 : 8;
+    int page_offset = 4 + block_desc_len;  // Where mode page data starts
+
+    this->data_buf[1] = 0;               // medium type
+    this->data_buf[2] = 0x80;            // write protected
+    this->data_buf[3] = block_desc_len;  // block descriptor length
+
+    // Block descriptor is all zeros (8 bytes at offset 4) if present
 
     switch (page_code) {
     case 0x31: // magic BlueSCSI page; official clients require this to recognize a toolbox-capable device
-        this->data_buf[0] += BlueScsi_Vendor_Page_Length;
-        // scuzEMU first asks just just for the header, and then does a second
-        // sense command for the actual value.
-        if (alloc_len >= BlueScsi_Vendor_Page_Length) {
-            LOG_F(INFO, "%s: sending vendor page", this->name.c_str());
-            std::memcpy(&this->data_buf[3], BlueScsi_Vendor_Page, BlueScsi_Vendor_Page_Length);
+        // Copy vendor page at the correct offset
+        // SCSITransfer expects magic string at offset 14 (header 4 + block desc 8 + page header 2)
+        if (alloc_len > page_offset) {
+            LOG_F(INFO, "%s: sending vendor page at offset %d", this->name.c_str(), page_offset);
+            int copy_len = std::min((int)BlueScsi_Vendor_Page_Length, alloc_len - page_offset);
+            std::memcpy(&this->data_buf[page_offset], BlueScsi_Vendor_Page, copy_len);
         } else {
-            LOG_F(INFO, "%s: skipping vendor page, alloc_len=%d", this->name.c_str(), alloc_len);
+            LOG_F(INFO, "%s: skipping vendor page, alloc_len=%d, page_offset=%d",
+                  this->name.c_str(), alloc_len, page_offset);
         }
+        // Mode Data Length = header (3 bytes after byte 0) + block desc + page
+        this->data_buf[0] = 3 + block_desc_len + BlueScsi_Vendor_Page_Length;
         break;
     default:
         LOG_F(WARNING, "%s: unsupported page 0x%02x in MODE_SENSE_6", this->name.c_str(), page_code);
